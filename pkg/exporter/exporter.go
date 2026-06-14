@@ -122,6 +122,11 @@ var (
 		"WAN MSS.",
 		[]string{"model"}, nil,
 	)
+	cpuTempDesc = prometheus.NewDesc(
+		"zte_cpe_cpu_temp_celsius",
+		"CPU/SoC temperature in degrees Celsius.",
+		[]string{"model"}, nil,
+	)
 )
 
 // Exporter implements prometheus.Collector for ZTE CPE routers.
@@ -153,6 +158,8 @@ type cachedData struct {
 
 	firmwareVersion  string
 	hardwareVersion  string
+
+	cpuTemp int
 
 	scrapeDuration float64
 	scrapeSuccess  float64
@@ -194,6 +201,7 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 	ch <- dhcpLeaseTimeDesc
 	ch <- wanMtuDesc
 	ch <- wanMssDesc
+	ch <- cpuTempDesc
 }
 
 // Collect reads cached data and emits Prometheus metrics.
@@ -241,6 +249,10 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	if c.mtu != nil {
 		ch <- prometheus.MustNewConstMetric(wanMtuDesc, prometheus.GaugeValue, float64(c.mtu.Mtu), e.model)
 		ch <- prometheus.MustNewConstMetric(wanMssDesc, prometheus.GaugeValue, float64(c.mtu.Mss), e.model)
+	}
+
+	if c.cpuTemp > 0 {
+		ch <- prometheus.MustNewConstMetric(cpuTempDesc, prometheus.GaugeValue, float64(c.cpuTemp), e.model)
 	}
 }
 
@@ -556,6 +568,14 @@ func (e *Exporter) gatherData(ctx context.Context) (*cachedData, bool) {
 	} else {
 		newCache.hardwareVersion = hw
 		newCache.firmwareVersion = fw
+	}
+
+	if temp, err := e.client.GetCPUTemp(ctx); err != nil {
+		if !isNotSupported(err) {
+			log.Printf("exporter: GetCPUTemp failed: %v", err)
+		}
+	} else {
+		newCache.cpuTemp = temp
 	}
 
 	return newCache, retry
