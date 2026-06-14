@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	serveListen   string
-	serveInterval int
+	serveListen      string
+	serveInterval    int
+	disableThermal   bool
 )
 
 func envOrDefault(key, defaultVal string) string {

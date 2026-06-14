@@ -144,6 +144,8 @@ type Exporter struct {
 	client     router.RouterClient
 	logged     bool
 	retryAfter time.Time
+	disableThermalOnStart bool
+	thermalDisabled       bool
 
 	cacheMu sync.RWMutex
 	cache   *cachedData
@@ -508,6 +510,8 @@ func (e *Exporter) ensureLogin(ctx context.Context) bool {
 		} else {
 			log.Printf("exporter: login failed: %v", err)
 		}
+		e.client = nil
+		e.logged = false
 		return false
 	}
 
