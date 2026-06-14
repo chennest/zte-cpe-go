@@ -11,6 +11,12 @@ This project is a **Go port** of [zte-cpe-rs](https://github.com/1zun4/zte-cpe-r
 - ZTE G5TS (5G CPE)
 - ZTE MF289F (GigaCube, LTE CPE)
 
+### Tested Devices
+
+| Device | Hardware Version | Firmware Version | Protocol |
+| --- | --- | --- | --- |
+| ZTE G5TS | G5TSHW_1.0.0 | BD_SEECOMCNG5TSV1.0.0B05 | ubus JSON-RPC |
+
 ## Features
 
 | Feature | MF289F | G5TS |
@@ -98,6 +104,7 @@ zte_cpe_signal_snr_db{model="g5ts",network_type="SA"} 15.5
 zte_cpe_signal_bar{model="g5ts"} 5
 zte_cpe_network_connected{model="g5ts"} 1
 zte_cpe_connected_devices{model="g5ts"} 0
+zte_cpe_cpu_temp_celsius{model="g5ts"} 78
 zte_cpe_device_info{firmware="BD_SEECOMCNG5TSV1.0.0B05",hardware_version="G5TSHW_1.0.0",imei="869338073140877",mac_address="5C:7D:AE:AF:3B:67",model="g5ts",network_type="SA",operator="UNICOM"} 1
 ```
 

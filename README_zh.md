@@ -51,7 +51,7 @@ zte-cpe serve -t g5ts -u http://192.168.0.1 -p 你的密码 --listen :9101 --int
 | `--listen` | `ZTE_LISTEN` | `:9101` |
 | `--interval` | `ZTE_INTERVAL` | `30` |
 
-**指标示例：**
+### 指标示例：
 
 ```
 zte_cpe_signal_rsrp_dbm{model="g5ts",network_type="SA"} -82
@@ -60,6 +60,7 @@ zte_cpe_signal_snr_db{model="g5ts",network_type="SA"} 15.5
 zte_cpe_signal_bar{model="g5ts"} 5
 zte_cpe_network_connected{model="g5ts"} 1
 zte_cpe_connected_devices{model="g5ts"} 0
+zte_cpe_cpu_temp_celsius{model="g5ts"} 78
 zte_cpe_device_info{firmware="BD_SEECOMCNG5TSV1.0.0B05",hardware_version="G5TSHW_1.0.0",imei="869338073140877",mac_address="5C:7D:AE:AF:3B:67",model="g5ts",network_type="SA",operator="UNICOM"} 1
 ```
 
@@ -99,6 +100,14 @@ scrape_configs:
 ```
 
 ### 支持的功能
+
+#### 实测设备
+
+| 设备 | 硬件版本 | 固件版本 | 协议 |
+| --- | --- | --- | --- |
+| ZTE G5TS | G5TSHW_1.0.0 | BD_SEECOMCNG5TSV1.0.0B05 | ubus JSON-RPC |
+
+#### 功能列表
 
 | 功能 | MF289F | G5TS |
 | --- | --- | --- |
