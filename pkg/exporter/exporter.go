@@ -130,9 +130,14 @@ type Exporter struct {
 	model    string
 	password string
 
-	mu    sync.RWMutex
-	cache *cachedData
-	done  chan struct{}
+	mu         sync.Mutex
+	client     router.RouterClient
+	logged     bool
+	retryAfter time.Time
+
+	cacheMu sync.RWMutex
+	cache   *cachedData
+	done    chan struct{}
 }
 
 // cachedData holds the last successfully collected data from the router.
@@ -193,8 +198,8 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 
 // Collect reads cached data and emits Prometheus metrics.
 func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
+	e.cacheMu.RLock()
+	defer e.cacheMu.RUnlock()
 
 	c := e.cache
 
@@ -413,46 +418,90 @@ func (e *Exporter) Stop() {
 	close(e.done)
 }
 
-// collectOnce performs a single collection cycle: login, gather data, logout.
+// collectOnce performs a single collection cycle using the persistent session.
+// It only logs in on first use or when the session becomes invalid.
 func (e *Exporter) collectOnce() {
 	start := time.Now()
-
-	client, err := e.clientFn()
-	if err != nil {
-		log.Printf("exporter: failed to create client: %v", err)
-		e.mu.Lock()
-		e.cache.scrapeSuccess = 0
-		e.cache.scrapeDuration = time.Since(start).Seconds()
-		e.mu.Unlock()
-		return
-	}
-
 	ctx := context.Background()
-	if err := client.Login(ctx, e.password); err != nil {
-		log.Printf("exporter: login failed: %v", err)
-		e.mu.Lock()
-		e.cache.scrapeSuccess = 0
-		e.cache.scrapeDuration = time.Since(start).Seconds()
-		e.mu.Unlock()
+
+	if !e.ensureLogin(ctx) {
+		e.setScrapeResult(0, start)
 		return
 	}
-	defer func() {
-		if err := client.Logout(ctx); err != nil {
-			log.Printf("exporter: logout failed: %v", err)
+
+	newCache, retry := e.gatherData(ctx)
+
+	if retry {
+		log.Printf("exporter: session may have expired, re-logging in")
+		e.mu.Lock()
+		e.logged = false
+		e.mu.Unlock()
+
+		if !e.ensureLogin(ctx) {
+			e.setScrapeResult(0, start)
+			return
 		}
-	}()
+		newCache, _ = e.gatherData(ctx)
+	}
 
+	newCache.scrapeDuration = time.Since(start).Seconds()
+	newCache.scrapeSuccess = 1
+
+	e.cacheMu.Lock()
+	e.cache = newCache
+	e.cacheMu.Unlock()
+}
+
+func (e *Exporter) ensureLogin(ctx context.Context) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if time.Now().Before(e.retryAfter) {
+		return false
+	}
+
+	if e.client == nil {
+		c, err := e.clientFn()
+		if err != nil {
+			log.Printf("exporter: failed to create client: %v", err)
+			return false
+		}
+		e.client = c
+	}
+
+	if e.logged {
+		return true
+	}
+
+	if err := e.client.Login(ctx, e.password); err != nil {
+		if strings.Contains(err.Error(), "another user") {
+			e.retryAfter = time.Now().Add(5 * time.Minute)
+			log.Printf("exporter: another user is logged in, backing off for 5 minutes")
+		} else {
+			log.Printf("exporter: login failed: %v", err)
+		}
+		return false
+	}
+
+	e.logged = true
+	log.Printf("exporter: logged in to router")
+	return true
+}
+
+func (e *Exporter) gatherData(ctx context.Context) (*cachedData, bool) {
 	newCache := &cachedData{}
+	retry := false
 
-	if status, err := client.GetStatus(ctx); err != nil {
+	if status, err := e.client.GetStatus(ctx); err != nil {
 		if !isNotSupported(err) {
 			log.Printf("exporter: GetStatus failed: %v", err)
+			retry = true
 		}
 	} else {
 		newCache.status = status
 	}
 
-	if netInfo, err := client.GetNetworkInfo(ctx); err != nil {
+	if netInfo, err := e.client.GetNetworkInfo(ctx); err != nil {
 		if !isNotSupported(err) {
 			log.Printf("exporter: GetNetworkInfo failed: %v", err)
 		}
@@ -460,7 +509,7 @@ func (e *Exporter) collectOnce() {
 		newCache.netInfo = netInfo
 	}
 
-	if simInfo, err := client.GetSIMInfo(ctx); err != nil {
+	if simInfo, err := e.client.GetSIMInfo(ctx); err != nil {
 		if !isNotSupported(err) {
 			log.Printf("exporter: GetSIMInfo failed: %v", err)
 		}
@@ -468,7 +517,7 @@ func (e *Exporter) collectOnce() {
 		newCache.simInfo = simInfo
 	}
 
-	if devInfo, err := client.GetDeviceInfo(ctx); err != nil {
+	if devInfo, err := e.client.GetDeviceInfo(ctx); err != nil {
 		if !isNotSupported(err) {
 			log.Printf("exporter: GetDeviceInfo failed: %v", err)
 		}
@@ -476,7 +525,7 @@ func (e *Exporter) collectOnce() {
 		newCache.devInfo = devInfo
 	}
 
-	if connected, err := client.GetConnectedDevices(ctx); err != nil {
+	if connected, err := e.client.GetConnectedDevices(ctx); err != nil {
 		if !isNotSupported(err) {
 			log.Printf("exporter: GetConnectedDevices failed: %v", err)
 		}
@@ -484,7 +533,7 @@ func (e *Exporter) collectOnce() {
 		newCache.connected = connected
 	}
 
-	if dhcp, err := client.GetDHCPSettings(ctx); err != nil {
+	if dhcp, err := e.client.GetDHCPSettings(ctx); err != nil {
 		if !isNotSupported(err) {
 			log.Printf("exporter: GetDHCPSettings failed: %v", err)
 		}
@@ -492,7 +541,7 @@ func (e *Exporter) collectOnce() {
 		newCache.dhcp = dhcp
 	}
 
-	if mtu, err := client.GetMTUSettings(ctx); err != nil {
+	if mtu, err := e.client.GetMTUSettings(ctx); err != nil {
 		if !isNotSupported(err) {
 			log.Printf("exporter: GetMTUSettings failed: %v", err)
 		}
@@ -500,7 +549,7 @@ func (e *Exporter) collectOnce() {
 		newCache.mtu = mtu
 	}
 
-	if hw, fw, err := client.GetVersion(ctx); err != nil {
+	if hw, fw, err := e.client.GetVersion(ctx); err != nil {
 		if !isNotSupported(err) {
 			log.Printf("exporter: GetVersion failed: %v", err)
 		}
@@ -509,12 +558,14 @@ func (e *Exporter) collectOnce() {
 		newCache.firmwareVersion = fw
 	}
 
-	newCache.scrapeDuration = time.Since(start).Seconds()
-	newCache.scrapeSuccess = 1
+	return newCache, retry
+}
 
-	e.mu.Lock()
-	e.cache = newCache
-	e.mu.Unlock()
+func (e *Exporter) setScrapeResult(success float64, start time.Time) {
+	e.cacheMu.Lock()
+	e.cache.scrapeSuccess = success
+	e.cache.scrapeDuration = time.Since(start).Seconds()
+	e.cacheMu.Unlock()
 }
 
 // --- Helper functions ---

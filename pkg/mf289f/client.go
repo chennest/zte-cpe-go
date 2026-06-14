@@ -30,7 +30,12 @@ func New(url string) (*Mf289fClient, error) {
 		return nil, fmt.Errorf("failed to create cookie jar: %w", err)
 	}
 
-	client := &http.Client{Jar: jar}
+	client := &http.Client{
+		Jar: jar,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+	}
 
 	return &Mf289fClient{
 		target: normalized,
@@ -428,6 +433,22 @@ func (c *Mf289fClient) GetDeviceInfo(ctx context.Context) (json.RawMessage, erro
 
 func (c *Mf289fClient) GetConnectedDevices(ctx context.Context) (json.RawMessage, error) {
 	return nil, &router.ErrNotSupported{Method: "get_connected_devices"}
+}
+
+func (c *Mf289fClient) DeveloperLogin(ctx context.Context, password string) error {
+	return &router.ErrNotSupported{Method: "developer_login"}
+}
+
+func (c *Mf289fClient) GetThermalPolicy(ctx context.Context) (bool, error) {
+	return false, &router.ErrNotSupported{Method: "get_thermal_policy"}
+}
+
+func (c *Mf289fClient) SetThermalPolicy(ctx context.Context, enabled bool) error {
+	return &router.ErrNotSupported{Method: "set_thermal_policy"}
+}
+
+func (c *Mf289fClient) GetCPUTemp(ctx context.Context) (int, error) {
+	return 0, &router.ErrNotSupported{Method: "get_cpu_temp"}
 }
 
 func md5Hash(s string) string {

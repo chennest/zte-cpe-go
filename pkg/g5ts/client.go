@@ -74,7 +74,8 @@ func New(url string) (*G5tsClient, error) {
 	client := &http.Client{
 		Jar: jar,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig:  &tls.Config{InsecureSkipVerify: true},
+			DisableKeepAlives: true,
 		},
 	}
 
@@ -857,4 +858,101 @@ func boolToZeroOne(b bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+// DeveloperLogin authenticates with developer option credentials.
+// This is required before calling thermal or band-lock APIs.
+func (c *G5tsClient) DeveloperLogin(ctx context.Context, password string) error {
+	result, err := c.sendCommandWithSession(ctx, c.session, &LoginInfoCommand{})
+	if err != nil {
+		return fmt.Errorf("failed to get login info: %w", err)
+	}
+
+	var info loginInfo
+	if err := json.Unmarshal(result, &info); err != nil {
+		return fmt.Errorf("failed to parse login info: %w", err)
+	}
+
+	hash := g5tsPasswordHash(password, info.ZteWebSault)
+
+	devResult, err := c.sendCommandWithSession(ctx, c.session, &DeveloperLoginCommand{
+		Password: hash,
+	})
+	if err != nil {
+		return fmt.Errorf("developer login failed: %w", err)
+	}
+
+	var lr loginResult
+	if err := json.Unmarshal(devResult, &lr); err != nil {
+		return fmt.Errorf("failed to parse developer login response: %w", err)
+	}
+
+	switch lr.Result {
+	case 0:
+		return nil
+	case 3:
+		return fmt.Errorf("another user is already logged in to developer options")
+	default:
+		return fmt.Errorf("developer login failed (result=%d)", lr.Result)
+	}
+}
+
+func (c *G5tsClient) GetThermalPolicy(ctx context.Context) (bool, error) {
+	result, err := c.sendCommand(ctx, &GetThermalPolicyCommand{})
+	if err != nil {
+		return false, fmt.Errorf("failed to get thermal policy: %w", err)
+	}
+
+	var policy struct {
+		CurrentPolicy int `json:"current_policy"`
+	}
+	if err := json.Unmarshal(result, &policy); err != nil {
+		return false, fmt.Errorf("failed to parse thermal policy: %w", err)
+	}
+
+	return policy.CurrentPolicy == 1, nil
+}
+
+func (c *G5tsClient) SetThermalPolicy(ctx context.Context, enabled bool) error {
+	action := 0
+	if enabled {
+		action = 1
+	}
+
+	result, err := c.sendCommand(ctx, &SetThermalPolicyCommand{
+		Name:   19,
+		Action: action,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to set thermal policy: %w", err)
+	}
+
+	var resp struct {
+		Result int `json:"result"`
+	}
+	if err := json.Unmarshal(result, &resp); err != nil {
+		return fmt.Errorf("failed to parse thermal policy response: %w", err)
+	}
+
+	if resp.Result != 0 {
+		return fmt.Errorf("thermal policy update rejected (result=%d)", resp.Result)
+	}
+
+	return nil
+}
+
+func (c *G5tsClient) GetCPUTemp(ctx context.Context) (int, error) {
+	result, err := c.sendCommand(ctx, &GetCpuTempCommand{})
+	if err != nil {
+		return 0, fmt.Errorf("failed to get CPU temperature: %w", err)
+	}
+
+	var temp struct {
+		CPUSS int `json:"cpuss_temp"`
+	}
+	if err := json.Unmarshal(result, &temp); err != nil {
+		return 0, fmt.Errorf("failed to parse CPU temperature: %w", err)
+	}
+
+	return temp.CPUSS, nil
 }
