@@ -162,6 +162,18 @@ type RouterClient interface {
 
 	// GetConnectedDevices returns the connected device list.
 	GetConnectedDevices(ctx context.Context) (json.RawMessage, error)
+
+	// DeveloperLogin authenticates with developer option credentials (required for thermal/band-lock).
+	DeveloperLogin(ctx context.Context, password string) error
+
+	// GetThermalPolicy returns whether the thermal control policy is enabled.
+	GetThermalPolicy(ctx context.Context) (bool, error)
+
+	// SetThermalPolicy enables or disables the thermal control policy.
+	SetThermalPolicy(ctx context.Context, enabled bool) error
+
+	// GetCPUTemp returns the current CPU temperature in degrees Celsius.
+	GetCPUTemp(ctx context.Context) (int, error)
 }
 
 // ErrNotSupported is returned when an operation is not supported on the model.

@@ -212,3 +212,32 @@ type GetSmsParameterCommand struct{}
 func (c *GetSmsParameterCommand) Module() string        { return "zwrt_wms" }
 func (c *GetSmsParameterCommand) Method() string        { return "zte_wms_get_parameter" }
 func (c *GetSmsParameterCommand) Authenticated() bool   { return true }
+
+type DeveloperLoginCommand struct {
+	Password string `json:"password"`
+}
+
+func (c *DeveloperLoginCommand) Module() string      { return "zwrt_web" }
+func (c *DeveloperLoginCommand) Method() string      { return "web_developer_option_login" }
+func (c *DeveloperLoginCommand) Authenticated() bool { return false }
+
+type GetThermalPolicyCommand struct{}
+
+func (c *GetThermalPolicyCommand) Module() string      { return "zwrt_bsp.thermal" }
+func (c *GetThermalPolicyCommand) Method() string      { return "get_policy" }
+func (c *GetThermalPolicyCommand) Authenticated() bool { return true }
+
+type SetThermalPolicyCommand struct {
+	Name   int `json:"name"`
+	Action int `json:"action"`
+}
+
+func (c *SetThermalPolicyCommand) Module() string      { return "zwrt_bsp.thermal" }
+func (c *SetThermalPolicyCommand) Method() string      { return "set_policy" }
+func (c *SetThermalPolicyCommand) Authenticated() bool { return true }
+
+type GetCpuTempCommand struct{}
+
+func (c *GetCpuTempCommand) Module() string      { return "zwrt_bsp.thermal" }
+func (c *GetCpuTempCommand) Method() string      { return "get_cpu_temp" }
+func (c *GetCpuTempCommand) Authenticated() bool { return true }

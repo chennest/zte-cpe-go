@@ -970,4 +970,65 @@ func init() {
 	simInfoCmd.Flags().Bool("pretty", false, "Pretty-print JSON output")
 	deviceInfoCmd.Flags().Bool("pretty", false, "Pretty-print JSON output")
 	connectedDevicesCmd.Flags().Bool("pretty", false, "Pretty-print JSON output")
+
+	addCommonFlags(thermalCmd)
+	thermalCmd.Flags().String("set", "", "Set thermal policy (on|off). Omit to read current status.")
+}
+
+var thermalCmd = &cobra.Command{
+	Use:   "thermal",
+	Short: "Get or set thermal control policy (G5TS only)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		client, err := getClient()
+		if err != nil {
+			return err
+		}
+
+		ctx := context.Background()
+		if err := client.Login(ctx, password); err != nil {
+			return fmt.Errorf("login failed: %w", err)
+		}
+		defer client.Logout(ctx)
+
+		setVal, _ := cmd.Flags().GetString("set")
+
+		if setVal != "" {
+			enabled, err := parseOnOff(setVal)
+			if err != nil {
+				return err
+			}
+
+			if err := client.DeveloperLogin(ctx, password); err != nil {
+				return fmt.Errorf("developer login failed: %w", err)
+			}
+
+			if err := client.SetThermalPolicy(ctx, enabled); err != nil {
+				return err
+			}
+
+			state := "OFF"
+			if enabled {
+				state = "ON"
+			}
+			fmt.Printf("Thermal control policy set to %s\n", state)
+			return nil
+		}
+
+		enabled, err := client.GetThermalPolicy(ctx)
+		if err != nil {
+			return err
+		}
+		temp, err := client.GetCPUTemp(ctx)
+		if err != nil {
+			return err
+		}
+
+		state := "OFF"
+		if enabled {
+			state = "ON"
+		}
+		fmt.Printf("Thermal control: %s\n", state)
+		fmt.Printf("CPU temperature: %d°C\n", temp)
+		return nil
+	},
 }
