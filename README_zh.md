@@ -23,8 +23,14 @@ zte-cpe network-info -t g5ts -u http://192.168.0.1 -p 你的密码 --pretty
 # 查看 SIM 卡信息
 zte-cpe sim-info -t g5ts -u http://192.168.0.1 -p 你的密码 --pretty
 
-# 查看已连接设备
-zte-cpe connected-devices -t g5ts -u http://192.168.0.1 -p 你的密码 --pretty
+  # 查看已连接设备
+  zte-cpe connected-devices -t g5ts -u http://192.168.0.1 -p 你的密码 --pretty
+
+  # 查看温控状态和 CPU 温度
+  zte-cpe thermal -t g5ts -u http://192.168.0.1 -p 你的密码
+
+  # 关闭温控策略
+  zte-cpe thermal -t g5ts -u http://192.168.0.1 -p 你的密码 --set off
 ```
 
 ### Prometheus 监控
@@ -116,6 +122,7 @@ scrape_configs:
 | 设置 MTU/MSS | ❌ | ✅ |
 | 获取短信设置 | ❌ | ✅ |
 | 获取已连接设备 | ❌ | ✅ |
+| 温控策略（查看/开关） | ❌ | ✅ |
 | Prometheus 监控指标 | ✅ | ✅ |
 
 ### 作为库使用

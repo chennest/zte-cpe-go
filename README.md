@@ -35,6 +35,7 @@ This project is a **Go port** of [zte-cpe-rs](https://github.com/1zun4/zte-cpe-r
 | Set MTU/MSS settings | No | Yes |
 | Get SMS settings | No | Yes |
 | Get connected devices | No | Yes |
+| Thermal control policy | No | Yes |
 | Prometheus exporter | Yes | Yes |
 
 ## Installation
@@ -66,6 +67,8 @@ zte-cpe get-apn -t g5ts -u http://192.168.0.1 -p YOURPASSWORD
 zte-cpe get-dhcp -t g5ts -u http://192.168.0.1 -p YOURPASSWORD
 zte-cpe get-mtu -t g5ts -u http://192.168.0.1 -p YOURPASSWORD
 zte-cpe get-sms-settings -t g5ts -u http://192.168.0.1 -p YOURPASSWORD
+zte-cpe thermal -t g5ts -u http://192.168.0.1 -p YOURPASSWORD
+zte-cpe thermal -t g5ts -u http://192.168.0.1 -p YOURPASSWORD --set off
 ```
 
 ### Prometheus Exporter
