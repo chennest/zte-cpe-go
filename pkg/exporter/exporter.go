@@ -527,84 +527,73 @@ func (e *Exporter) gatherData(ctx context.Context) (*cachedData, bool) {
 	newCache := &cachedData{}
 	retry := false
 
-	if status, err := e.client.GetStatus(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetStatus failed: %v", err)
+	check := func(name string, err error) {
+		if err == nil || isNotSupported(err) {
+			return
+		}
+		log.Printf("exporter: %s failed: %v", name, err)
+		if strings.Contains(err.Error(), "Access denied") || strings.Contains(err.Error(), "-32002") {
 			retry = true
 		}
+	}
+
+	if status, err := e.client.GetStatus(ctx); err != nil {
+		check("GetStatus", err)
 	} else {
 		newCache.status = status
 	}
 
 	if netInfo, err := e.client.GetNetworkInfo(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetNetworkInfo failed: %v", err)
-		}
+		check("GetNetworkInfo", err)
 	} else {
 		newCache.netInfo = netInfo
 	}
 
 	if simInfo, err := e.client.GetSIMInfo(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetSIMInfo failed: %v", err)
-		}
+		check("GetSIMInfo", err)
 	} else {
 		newCache.simInfo = simInfo
 	}
 
 	if devInfo, err := e.client.GetDeviceInfo(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetDeviceInfo failed: %v", err)
-		}
+		check("GetDeviceInfo", err)
 	} else {
 		newCache.devInfo = devInfo
 	}
 
 	if connected, err := e.client.GetConnectedDevices(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetConnectedDevices failed: %v", err)
-		}
+		check("GetConnectedDevices", err)
 	} else {
 		newCache.connected = connected
 	}
 
 	if dhcp, err := e.client.GetDHCPSettings(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetDHCPSettings failed: %v", err)
-		}
+		check("GetDHCPSettings", err)
 	} else {
 		newCache.dhcp = dhcp
 	}
 
 	if mtu, err := e.client.GetMTUSettings(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetMTUSettings failed: %v", err)
-		}
+		check("GetMTUSettings", err)
 	} else {
 		newCache.mtu = mtu
 	}
 
 	if hw, fw, err := e.client.GetVersion(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetVersion failed: %v", err)
-		}
+		check("GetVersion", err)
 	} else {
 		newCache.hardwareVersion = hw
 		newCache.firmwareVersion = fw
 	}
 
 	if temp, err := e.client.GetCPUTemp(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetCPUTemp failed: %v", err)
-		}
+		check("GetCPUTemp", err)
 	} else {
 		newCache.cpuTemp = temp
 	}
 
 	if enabled, err := e.client.GetThermalPolicy(ctx); err != nil {
-		if !isNotSupported(err) {
-			log.Printf("exporter: GetThermalPolicy failed: %v", err)
-		}
+		check("GetThermalPolicy", err)
 	} else {
 		newCache.thermalEnabled = &enabled
 	}
