@@ -127,6 +127,11 @@ var (
 		"CPU/SoC temperature in degrees Celsius.",
 		[]string{"model"}, nil,
 	)
+	thermalEnabledDesc = prometheus.NewDesc(
+		"zte_cpe_thermal_enabled",
+		"Whether thermal control policy is enabled (1) or disabled (0).",
+		[]string{"model"}, nil,
+	)
 )
 
 // Exporter implements prometheus.Collector for ZTE CPE routers.
@@ -160,6 +165,8 @@ type cachedData struct {
 	hardwareVersion  string
 
 	cpuTemp int
+
+	thermalEnabled *bool
 
 	scrapeDuration float64
 	scrapeSuccess  float64
@@ -202,6 +209,7 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 	ch <- wanMtuDesc
 	ch <- wanMssDesc
 	ch <- cpuTempDesc
+	ch <- thermalEnabledDesc
 }
 
 // Collect reads cached data and emits Prometheus metrics.
@@ -253,6 +261,14 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 
 	if c.cpuTemp > 0 {
 		ch <- prometheus.MustNewConstMetric(cpuTempDesc, prometheus.GaugeValue, float64(c.cpuTemp), e.model)
+	}
+
+	if c.thermalEnabled != nil {
+		val := 0.0
+		if *c.thermalEnabled {
+			val = 1.0
+		}
+		ch <- prometheus.MustNewConstMetric(thermalEnabledDesc, prometheus.GaugeValue, val, e.model)
 	}
 }
 
@@ -497,6 +513,13 @@ func (e *Exporter) ensureLogin(ctx context.Context) bool {
 
 	e.logged = true
 	log.Printf("exporter: logged in to router")
+
+	if err := e.client.DeveloperLogin(ctx, e.password); err != nil {
+		if !isNotSupported(err) {
+			log.Printf("exporter: developer login failed: %v", err)
+		}
+	}
+
 	return true
 }
 
@@ -576,6 +599,14 @@ func (e *Exporter) gatherData(ctx context.Context) (*cachedData, bool) {
 		}
 	} else {
 		newCache.cpuTemp = temp
+	}
+
+	if enabled, err := e.client.GetThermalPolicy(ctx); err != nil {
+		if !isNotSupported(err) {
+			log.Printf("exporter: GetThermalPolicy failed: %v", err)
+		}
+	} else {
+		newCache.thermalEnabled = &enabled
 	}
 
 	return newCache, retry
