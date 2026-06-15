@@ -92,6 +92,15 @@ docker run -d --name zte-cpe-exporter \
 
 **Prometheus 采集配置：**
 
+### Grafana 仪表板
+
+预置的 Grafana 仪表板已发布到社区：
+
+- **从 grafana.com 导入**：[仪表板 #25469](https://grafana.com/grafana/dashboards/25469)
+- **或直接导入 JSON**：使用本仓库的 [`dashboards/zte-cpe-5g.json`](./dashboards/zte-cpe-5g.json)（Dashboard → Import → Upload JSON file）
+
+**Prometheus**
+
 ```yaml
 scrape_configs:
   - job_name: 'zte-cpe'

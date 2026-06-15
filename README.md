@@ -134,6 +134,13 @@ docker run -d --name zte-cpe-exporter \
   ghcr.io/chennest/zte-cpe-go:latest
 ```
 
+### Grafana Dashboard
+
+A pre-built Grafana dashboard is available on the community hub:
+
+- **Import from grafana.com**: [Dashboard #25469](https://grafana.com/grafana/dashboards/25469)
+- **Or import JSON directly**: Use [`dashboards/zte-cpe-5g.json`](./dashboards/zte-cpe-5g.json) from this repo (Dashboard → Import → Upload JSON file)
+
 **Prometheus scrape config:**
 
 ```yaml
