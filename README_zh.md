@@ -33,7 +33,37 @@ zte-cpe sim-info -t g5ts -u http://192.168.0.1 -p 你的密码 --pretty
   zte-cpe thermal -t g5ts -u http://192.168.0.1 -p 你的密码 --set off
 ```
 
+### G5TS 分组命令
+
+从当前源码构建后，可用 `zte-cpe <组名> --help` 查看该组操作。分组命令参考 zte-cpe-rs 2.1.0，具体参数以本地帮助为准。不同运营商固件支持的接口可能不同。
+
+| 功能 | 命令组 |
+| --- | --- |
+| 蜂窝网络、流量与短信 | `network`、`data`、`apn`、`sim`、`sms` |
+| 局域网与无线网络 | `lan`、`wlan`、`mesh`、`parental`、`qos` |
+| 网络服务 | `firewall`、`ddns`、`vpn`、`voip` |
+| 设备与维护 | `device`、`diagnostics`、`web`、`time`、`system`、`update` |
+
+分组命令用 `-t/--router-type`、`-u/--router-url`、`-p/--router-password` 指定登录信息，优先于对应环境变量。子命令的 `--type`、`--url` 和 `--password` 用于业务参数。原有顶层命令和 `serve` 的参数保持不变。
+
+以下只读示例假定已通过环境变量注入 `ZTE_PASSWORD`。请按实际网关地址调整 `ZTE_URL`。
+
+```sh
+export ZTE_TYPE=g5ts ZTE_URL=http://192.168.1.1
+zte-cpe data stats --type 2 --pretty
+zte-cpe data limit --pretty
+zte-cpe network info --help
+```
+
 ### Prometheus 监控
+
+G5TS 提供 13 项 `zte_cpe_monthly_*` 指标，涵盖流量、包数、在线时长、限额和重置日期。月累计值可随重置而下降。固件缺少可选接口时，对应指标会省略。状态请求全部失败时，`zte_cpe_scrape_success` 为 0。
+
+下面的 PromQL 按实例汇总本月上下行流量，单位为 GiB。
+
+```promql
+sum by (job, instance) (zte_cpe_monthly_traffic_bytes{model="g5ts"}) / 1024^3
+```
 
 启动 metrics 服务，将路由器数据暴露给 Prometheus：
 
@@ -128,7 +158,7 @@ scrape_configs:
 | 连接/断开网络 | ✅ | ✅ |
 | 设置连接模式 | ✅ | ✅ |
 | 设置网络制式 | ✅ | ✅ |
-| 锁定 LTE 频段 | ✅ | ❌ |
+| 锁定 LTE 频段 | ✅ | ✅ |
 | 设置 DNS | ✅ | ❌ |
 | 配置 UPnP | ✅ | ✅ |
 | 配置 DMZ | ✅ | ✅ |

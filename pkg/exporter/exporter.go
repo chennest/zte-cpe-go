@@ -101,6 +101,11 @@ var (
 		"Device information (always 1, labels contain info).",
 		[]string{"model", "firmware", "hardware_version", "imei", "mac_address", "operator", "network_type", "iccid"}, nil,
 	)
+	networkInfoDesc = prometheus.NewDesc(
+		"zte_cpe_network_info",
+		"Mobile operator and serving-cell information (always 1, labels contain info).",
+		[]string{"model", "operator", "operator_fullname", "network_type", "mcc", "mnc", "lac", "band", "cell_id", "pci", "channel", "bandwidth", "roaming"}, nil,
+	)
 
 	dhcpEnabledDesc = prometheus.NewDesc(
 		"zte_cpe_dhcp_enabled",
@@ -140,10 +145,10 @@ type Exporter struct {
 	model    string
 	password string
 
-	mu         sync.Mutex
-	client     router.RouterClient
-	logged     bool
-	retryAfter time.Time
+	mu                    sync.Mutex
+	client                router.RouterClient
+	logged                bool
+	retryAfter            time.Time
 	disableThermalOnStart bool
 	thermalDisabled       bool
 
@@ -163,12 +168,13 @@ type cachedData struct {
 	dhcp *router.DhcpSettings
 	mtu  *router.MtuSettings
 
-	firmwareVersion  string
-	hardwareVersion  string
+	firmwareVersion string
+	hardwareVersion string
 
 	cpuTemp int
 
 	thermalEnabled *bool
+	traffic        *trafficData
 
 	scrapeDuration float64
 	scrapeSuccess  float64
@@ -206,12 +212,16 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 	ch <- simPinRemainingDesc
 	ch <- simPukRemainingDesc
 	ch <- deviceInfoDesc
+	ch <- networkInfoDesc
 	ch <- dhcpEnabledDesc
 	ch <- dhcpLeaseTimeDesc
 	ch <- wanMtuDesc
 	ch <- wanMssDesc
 	ch <- cpuTempDesc
 	ch <- thermalEnabledDesc
+	for _, desc := range trafficDescs {
+		ch <- desc
+	}
 }
 
 // Collect reads cached data and emits Prometheus metrics.
@@ -236,6 +246,7 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	wwanMap := getSubMap(statusMap, "wwan")
 	statusDevMap := getSubMap(statusMap, "device_info")
 	commonMap := getSubMap(statusMap, "common_config")
+	statusSIMMap := getSubMap(statusMap, "sim_info")
 
 	// G5TS: device info response has nested sub-objects.
 	devInfoMap := getSubMap(devMap, "device_info")
@@ -243,9 +254,11 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 
 	e.collectSignalMetrics(ch, netMap, statusMap)
 	e.collectConnectionMetrics(ch, wwanMap, statusMap)
-	e.collectSIMMetrics(ch, simMap)
-	e.collectDeviceInfoMetric(ch, devInfoMap, devCommonMap, statusDevMap, commonMap, statusMap, netMap, simMap)
+	e.collectSIMMetrics(ch, simMap, statusSIMMap)
+	e.collectDeviceInfoMetric(ch, devInfoMap, devCommonMap, statusDevMap, commonMap, statusMap, netMap, simMap, statusSIMMap)
+	e.collectNetworkInfoMetric(ch, netMap, statusMap, wwanMap, simMap, statusSIMMap)
 	e.collectConnectedDevicesMetric(ch, c.connected)
+	e.collectTrafficMetrics(ch, c.traffic)
 
 	if c.dhcp != nil {
 		dhcpVal := 0.0
@@ -308,10 +321,10 @@ func (e *Exporter) collectSignalMetrics(ch chan<- prometheus.Metric, netMap, sta
 		ch <- prometheus.MustNewConstMetric(signalSnrDesc, prometheus.GaugeValue, v, e.model, networkType)
 	}
 
-	// RSSI
-	if v, ok := getFloat(netMap, "rssi"); ok {
+	// RSSI: on 5G SA the generic rssi field can be 0; use the active RAT first.
+	if v, ok := firstFloat(netMap, "nr5g_rssi", "lte_rssi", "rssi"); ok {
 		ch <- prometheus.MustNewConstMetric(signalRssiDesc, prometheus.GaugeValue, v, e.model)
-	} else if v, ok := getFloat(statusMap, "rssi"); ok {
+	} else if v, ok := firstFloat(statusMap, "nr5g_rssi", "lte_rssi", "rssi"); ok {
 		ch <- prometheus.MustNewConstMetric(signalRssiDesc, prometheus.GaugeValue, v, e.model)
 	}
 
@@ -327,6 +340,12 @@ func (e *Exporter) collectSignalMetrics(ch chan<- prometheus.Metric, netMap, sta
 func (e *Exporter) collectConnectionMetrics(ch chan<- prometheus.Metric, wwanMap, statusMap map[string]interface{}) {
 	// Connected: G5TS wwan.connect_status, MF289F ppp_status
 	if v := getString(wwanMap, "connect_status"); v != "" {
+		ch <- prometheus.MustNewConstMetric(networkConnectedDesc, prometheus.GaugeValue, boolToFloat(isConnectedString(v)), e.model)
+	} else if v := getString(wwanMap, "current_wan_status"); v != "" {
+		ch <- prometheus.MustNewConstMetric(networkConnectedDesc, prometheus.GaugeValue, boolToFloat(isConnectedString(v)), e.model)
+	} else if v := getString(statusMap, "current_wan_status"); v != "" {
+		ch <- prometheus.MustNewConstMetric(networkConnectedDesc, prometheus.GaugeValue, boolToFloat(isConnectedString(v)), e.model)
+	} else if v := getString(getSubMap(statusMap, "router_status"), "current_wan_status"); v != "" {
 		ch <- prometheus.MustNewConstMetric(networkConnectedDesc, prometheus.GaugeValue, boolToFloat(isConnectedString(v)), e.model)
 	} else if v := getString(statusMap, "ppp_status"); v != "" {
 		ch <- prometheus.MustNewConstMetric(networkConnectedDesc, prometheus.GaugeValue, boolToFloat(isConnectedString(v)), e.model)
@@ -344,24 +363,28 @@ func (e *Exporter) collectConnectionMetrics(ch chan<- prometheus.Metric, wwanMap
 }
 
 // collectSIMMetrics emits SIM status metrics.
-func (e *Exporter) collectSIMMetrics(ch chan<- prometheus.Metric, simMap map[string]interface{}) {
-	if simMap == nil {
-		return
-	}
-
-	if v := getString(simMap, "sim_status"); v != "" {
+func (e *Exporter) collectSIMMetrics(ch chan<- prometheus.Metric, simMaps ...map[string]interface{}) {
+	if v := firstMapString("sim_states", simMaps...); v != "" {
 		ready := 0.0
-		if strings.EqualFold(v, "ready") {
+		if isSIMReadyString(v) {
 			ready = 1
 		}
 		ch <- prometheus.MustNewConstMetric(simReadyDesc, prometheus.GaugeValue, ready, e.model)
+	} else if v := firstMapString("sim_status", simMaps...); v != "" {
+		ch <- prometheus.MustNewConstMetric(simReadyDesc, prometheus.GaugeValue, boolToFloat(isSIMReadyString(v)), e.model)
+	} else if v := firstMapString("modem_main_state", simMaps...); v != "" {
+		ch <- prometheus.MustNewConstMetric(simReadyDesc, prometheus.GaugeValue, boolToFloat(isSIMReadyString(v)), e.model)
 	}
 
-	if v, ok := getFloat(simMap, "pin_remaining"); ok {
+	if v, ok := firstMapFloat("pinnumber", simMaps...); ok {
+		ch <- prometheus.MustNewConstMetric(simPinRemainingDesc, prometheus.GaugeValue, v, e.model)
+	} else if v, ok := firstMapFloat("pin_remaining", simMaps...); ok {
 		ch <- prometheus.MustNewConstMetric(simPinRemainingDesc, prometheus.GaugeValue, v, e.model)
 	}
 
-	if v, ok := getFloat(simMap, "puk_remaining"); ok {
+	if v, ok := firstMapFloat("puknumber", simMaps...); ok {
+		ch <- prometheus.MustNewConstMetric(simPukRemainingDesc, prometheus.GaugeValue, v, e.model)
+	} else if v, ok := firstMapFloat("puk_remaining", simMaps...); ok {
 		ch <- prometheus.MustNewConstMetric(simPukRemainingDesc, prometheus.GaugeValue, v, e.model)
 	}
 }
@@ -369,7 +392,8 @@ func (e *Exporter) collectSIMMetrics(ch chan<- prometheus.Metric, simMap map[str
 // collectDeviceInfoMetric emits the zte_cpe_device_info metric with all label values.
 func (e *Exporter) collectDeviceInfoMetric(
 	ch chan<- prometheus.Metric,
-	devInfoMap, devCommonMap, statusDevMap, commonMap, statusMap, netMap, simMap map[string]interface{},
+	devInfoMap, devCommonMap, statusDevMap, commonMap, statusMap, netMap map[string]interface{},
+	simMaps ...map[string]interface{},
 ) {
 	firmware := e.cache.firmwareVersion
 	hwVersion := e.cache.hardwareVersion
@@ -401,15 +425,63 @@ func (e *Exporter) collectDeviceInfoMetric(
 		getString(statusMap, "network_type"),
 	)
 
-	// ICCID: common_config, devInfo.common_config, simInfo
+	// ICCID: common_config, devInfo.common_config, G5TS sim_iccid, legacy simInfo.iccid.
 	iccid := firstNonEmpty(
 		getString(devCommonMap, "iccid"),
 		getString(commonMap, "iccid"),
-		getString(simMap, "iccid"),
+		firstMapString("sim_iccid", simMaps...),
+		firstMapString("iccid", simMaps...),
 	)
 
 	ch <- prometheus.MustNewConstMetric(deviceInfoDesc, prometheus.GaugeValue, 1,
 		e.model, firmware, hwVersion, imei, mac, operator, networkType, iccid,
+	)
+}
+
+// collectNetworkInfoMetric keeps radio/operator labels separate from the
+// original device_info series, so adding them does not change existing labels.
+func (e *Exporter) collectNetworkInfoMetric(
+	ch chan<- prometheus.Metric,
+	netMap, statusMap, wwanMap map[string]interface{},
+	simMaps ...map[string]interface{},
+) {
+	operator := firstNonEmpty(
+		getString(netMap, "network_provider"),
+		getString(statusMap, "network_provider"),
+	)
+	operatorFullname := firstNonEmpty(
+		getString(netMap, "network_provider_fullname"),
+		getString(statusMap, "network_provider_fullname"),
+	)
+	networkType := firstNonEmpty(getString(netMap, "network_type"), getString(statusMap, "network_type"))
+	mcc := firstNonEmpty(
+		getString(netMap, "rmcc"),
+		getString(netMap, "mcc"),
+		getString(statusMap, "rmcc"),
+		getString(statusMap, "mcc"),
+		firstMapString("mdm_mcc", simMaps...),
+	)
+	mnc := firstNonEmpty(
+		getString(netMap, "rmnc"),
+		getString(netMap, "mnc"),
+		getString(statusMap, "rmnc"),
+		getString(statusMap, "mnc"),
+		firstMapString("mdm_mnc", simMaps...),
+	)
+	lac := firstNonEmpty(getString(netMap, "lac_code"), getString(statusMap, "lac_code"))
+	band := firstNonEmpty(getString(netMap, "nr5g_action_band"), getString(netMap, "wan_active_band"))
+	cellID := firstNonEmpty(getString(netMap, "nr5g_cell_id"), getString(netMap, "cell_id"))
+	pci := firstNonEmpty(getString(netMap, "nr5g_pci"), getString(netMap, "lte_pci"))
+	channel := firstNonEmpty(getString(netMap, "nr5g_action_channel"), getString(netMap, "wan_active_channel"))
+	bandwidth := firstNonEmpty(getString(netMap, "nr5g_bandwidth"), getString(netMap, "bandwidth"))
+	roaming := firstNonEmpty(
+		getString(netMap, "simcard_roam"),
+		getString(statusMap, "simcard_roam"),
+		getString(wwanMap, "simcard_roam"),
+	)
+
+	ch <- prometheus.MustNewConstMetric(networkInfoDesc, prometheus.GaugeValue, 1,
+		e.model, operator, operatorFullname, networkType, mcc, mnc, lac, band, cellID, pci, channel, bandwidth, roaming,
 	)
 }
 
@@ -471,11 +543,14 @@ func (e *Exporter) collectOnce() {
 			e.setScrapeResult(0, start)
 			return
 		}
-		newCache, _ = e.gatherData(ctx)
+		newCache, retry = e.gatherData(ctx)
 	}
 
 	newCache.scrapeDuration = time.Since(start).Seconds()
-	newCache.scrapeSuccess = 1
+	// Optional endpoints may be unavailable even when status is healthy.
+	if !retry && len(newCache.status) != 0 {
+		newCache.scrapeSuccess = 1
+	}
 
 	e.cacheMu.Lock()
 	e.cache = newCache
@@ -602,6 +677,8 @@ func (e *Exporter) gatherData(ctx context.Context) (*cachedData, bool) {
 		newCache.thermalEnabled = &enabled
 	}
 
+	e.gatherTrafficData(ctx, newCache, check)
+
 	return newCache, retry
 }
 
@@ -676,6 +753,33 @@ func getFloat(m map[string]interface{}, key string) (float64, bool) {
 	}
 }
 
+func firstFloat(m map[string]interface{}, keys ...string) (float64, bool) {
+	for _, key := range keys {
+		if v, ok := getFloat(m, key); ok {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func firstMapFloat(key string, maps ...map[string]interface{}) (float64, bool) {
+	for _, m := range maps {
+		if v, ok := getFloat(m, key); ok {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func firstMapString(key string, maps ...map[string]interface{}) string {
+	for _, m := range maps {
+		if v := getString(m, key); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func getString(m map[string]interface{}, key string) string {
 	if m == nil {
 		return ""
@@ -704,7 +808,16 @@ func firstNonEmpty(values ...string) string {
 }
 
 func isConnectedString(s string) bool {
-	return strings.Contains(strings.ToLower(s), "connected")
+	normalized := strings.ToLower(strings.TrimSpace(s))
+	if strings.Contains(normalized, "disconnected") || strings.Contains(normalized, "not connected") || strings.Contains(normalized, "not_connected") {
+		return false
+	}
+	return strings.Contains(normalized, "connected")
+}
+
+func isSIMReadyString(s string) bool {
+	normalized := strings.NewReplacer("_", "", "-", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(s)))
+	return normalized == "ready" || normalized == "simready" || normalized == "modeminitcomplete"
 }
 
 func boolToFloat(b bool) float64 {

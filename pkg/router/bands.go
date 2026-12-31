@@ -25,7 +25,7 @@ const (
 )
 
 // AllLTEBands is the predefined bitmask representing all supported LTE bands.
-const AllLTEBands = "0x20080800C5"
+const AllLTEBands = "0x20880800C5"
 
 // SelectLTEBand converts selected bands to a hexadecimal bitmask.
 // If bands is nil, returns AllLTEBands.

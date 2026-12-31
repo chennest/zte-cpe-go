@@ -29,7 +29,7 @@ This project is a **Go port** of [zte-cpe-rs](https://github.com/1zun4/zte-cpe-r
 | Connect and disconnect network | Yes | Yes |
 | Set connection mode | Yes | Yes |
 | Set bearer preference | Yes | Yes |
-| Set LTE band lock | Yes | No |
+| Set LTE band lock | Yes | Yes |
 | Set DNS mode | Yes | No |
 | Configure UPnP | Yes | Yes |
 | Configure DMZ | Yes | Yes |
@@ -77,7 +77,37 @@ zte-cpe thermal -t g5ts -u http://192.168.0.1 -p YOURPASSWORD
 zte-cpe thermal -t g5ts -u http://192.168.0.1 -p YOURPASSWORD --set off
 ```
 
+### G5TS command groups
+
+Build from this checkout to use the management commands based on zte-cpe-rs 2.1.0. Run `zte-cpe <group> --help` for available actions. Firmware support varies.
+
+| Area | Groups |
+| --- | --- |
+| Cellular and messaging | `network`, `data`, `apn`, `sim`, `sms` |
+| Local networks | `lan`, `wlan`, `mesh`, `parental`, `qos` |
+| Network services | `firewall`, `ddns`, `vpn`, `voip` |
+| Device management | `device`, `diagnostics`, `web`, `time`, `system`, `update` |
+
+Grouped commands use `-t/--router-type`, `-u/--router-url` and `-p/--router-password` to override the connection environment variables. Action flags such as `--type`, `--url` and `--password` apply to the action itself. Legacy commands and `serve` keep their original flags.
+
+With `ZTE_PASSWORD` supplied through the environment, adjust the gateway address and run these read-only examples.
+
+```sh
+export ZTE_TYPE=g5ts ZTE_URL=http://192.168.1.1
+zte-cpe data stats --type 2 --pretty
+zte-cpe data limit --pretty
+zte-cpe network info --help
+```
+
 ### Prometheus Exporter
+
+G5TS exposes 13 `zte_cpe_monthly_*` metrics for traffic, packets, online time, limits and resets. Monthly gauges can decrease on reset. Missing optional endpoints omit their metrics. If all status requests fail, `zte_cpe_scrape_success` is 0.
+
+This PromQL query adds upload and download traffic in GiB per instance for the current month.
+
+```promql
+sum by (job, instance) (zte_cpe_monthly_traffic_bytes{model="g5ts"}) / 1024^3
+```
 
 Start a metrics server that exposes router data to Prometheus:
 

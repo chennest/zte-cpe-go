@@ -44,7 +44,6 @@ func jsonPrint(v interface{}) error {
 	return nil
 }
 
-
 func parseOnOff(s string) (bool, error) {
 	switch strings.ToLower(s) {
 	case "on":
@@ -57,6 +56,10 @@ func parseOnOff(s string) (bool, error) {
 }
 
 func getClient() (router.RouterClient, error) {
+	return newRouterClient(routerType, routerURL)
+}
+
+func newRouterClient(routerType, routerURL string) (router.RouterClient, error) {
 	switch routerType {
 	case "mf289f":
 		return mf289f.New(routerURL)

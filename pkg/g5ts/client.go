@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,10 @@ type G5tsClient struct {
 	target    string
 	client    *http.Client
 	session   string
+	aesKey    [32]byte
+	aesKeySet bool
+	password  string
+	webToken  string
 	requestID int64
 }
 
@@ -40,6 +45,15 @@ type ubusResponse struct {
 type ubusError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+}
+
+type ubusStatusError struct {
+	Code           int64
+	Object, Method string
+}
+
+func (e *ubusStatusError) Error() string {
+	return fmt.Sprintf("ubus %s.%s failed with code %d", e.Object, e.Method, e.Code)
 }
 
 func (e *ubusError) Error() string {
@@ -74,9 +88,10 @@ func New(url string) (*G5tsClient, error) {
 	client := &http.Client{
 		Jar: jar,
 		Transport: &http.Transport{
-			TLSClientConfig:  &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 			DisableKeepAlives: true,
 		},
+		Timeout: 30 * time.Second,
 	}
 
 	return &G5tsClient{
@@ -159,6 +174,13 @@ func (c *G5tsClient) sendCommandWithSession(ctx context.Context, session string,
 		return nil, fmt.Errorf("empty ubus response")
 	}
 
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == "webtoken" {
+			c.webToken = cookie.String()
+			break
+		}
+	}
+
 	rpcResp := responses[0]
 
 	if rpcResp.Error != nil {
@@ -181,7 +203,7 @@ func (c *G5tsClient) sendCommandWithSession(ctx context.Context, session string,
 	}
 
 	if code != 0 {
-		return nil, fmt.Errorf("ubus error code %d", code)
+		return nil, &ubusStatusError{Code: code, Object: cmd.Module(), Method: cmd.Method()}
 	}
 
 	if len(resultArr) > 1 {
@@ -193,7 +215,18 @@ func (c *G5tsClient) sendCommandWithSession(ctx context.Context, session string,
 
 // sendCommand sends a ubus command using the current session token.
 func (c *G5tsClient) sendCommand(ctx context.Context, cmd UbusCommand) (json.RawMessage, error) {
-	return c.sendCommandWithSession(ctx, c.session, cmd)
+	session := c.session
+	if !cmd.Authenticated() {
+		session = nullSession
+	}
+	data, err := c.sendCommandWithSession(ctx, session, cmd)
+	if cmd.Authenticated() && IsAccessDenied(err) && c.password != "" {
+		if loginErr := c.Login(ctx, c.password); loginErr != nil {
+			return nil, fmt.Errorf("router session expired, re-login failed: %w", loginErr)
+		}
+		return c.sendCommandWithSession(ctx, c.session, cmd)
+	}
+	return data, err
 }
 
 // Login authenticates with the router.
@@ -235,14 +268,17 @@ func (c *G5tsClient) Login(ctx context.Context, password string) error {
 			return fmt.Errorf("login succeeded but no session token returned")
 		}
 		c.session = lr.UbusRpcSession
+		c.password = password
+		if err := setupEncryption(ctx, c); err != nil {
+			// Encryption is unavailable on older/custom firmware. Basic status
+			// operations still work, while sensitive fields return ciphertext.
+			c.aesKeySet = false
+		}
 	case 3:
 		return fmt.Errorf("another user is already logged in")
 	default:
 		return fmt.Errorf("login failed (result=%d)", lr.Result)
 	}
-
-	// Step 4: Optional encryption setup — skipped (requires RSA, not in go.mod).
-	// AES encryption is only needed for specific fields like SMS body / APN password.
 
 	return nil
 }
@@ -254,6 +290,9 @@ func (c *G5tsClient) Logout(ctx context.Context) error {
 		return fmt.Errorf("failed to logout: %w", err)
 	}
 	c.session = nullSession
+	c.password = ""
+	c.aesKeySet = false
+	c.aesKey = [32]byte{}
 	return nil
 }
 
@@ -395,9 +434,21 @@ func (c *G5tsClient) SetDmz(ctx context.Context, ipAddress *string) error {
 	return nil
 }
 
-// SelectLteBand is not supported on G5TS.
+// SelectLteBand uses G5TS's native extended-LTE band-lock interface.
+// A nil slice means all bands known to the common model, including band 28.
 func (c *G5tsClient) SelectLteBand(ctx context.Context, bands []router.LteBand) error {
-	return fmt.Errorf("select_lte_band is not supported on G5TS")
+	if bands == nil {
+		bands = []router.LteBand{router.Band1, router.Band3, router.Band7, router.Band8,
+			router.Band20, router.Band28, router.Band32, router.Band38}
+	}
+	values := make([]uint16, len(bands))
+	for i, band := range bands {
+		if band < 1 || band > 65535 {
+			return fmt.Errorf("unsupported LTE band: %d", band)
+		}
+		values[i] = uint16(band)
+	}
+	return c.SetLTEBands(ctx, values)
 }
 
 // SetDNS is not directly supported on G5TS.
@@ -407,11 +458,15 @@ func (c *G5tsClient) SetDNS(ctx context.Context, manual *[2]string) error {
 
 // GetStatus returns comprehensive router status info as JSON.
 func (c *G5tsClient) GetStatus(ctx context.Context) (json.RawMessage, error) {
-	simInfo, _ := c.GetSIMInfo(ctx)
-	wwan, _ := c.sendCommand(ctx, NewGetWwanIfaceCommand())
-	deviceInfo, _ := c.uciGet(ctx, "zwrt_zte_mdm", strPtr("device_info"))
-	commonConfig, _ := c.uciGet(ctx, "zwrt_common_info", strPtr("common_config"))
-	routerStatus, _ := c.sendCommand(ctx, &GetRouterStatusCommand{})
+	// Individual sections can be missing on customized firmware.
+	simInfo, simErr := c.GetSIMInfo(ctx)
+	wwan, wanErr := c.sendCommand(ctx, NewGetWwanIfaceCommand())
+	deviceInfo, deviceErr := c.uciGet(ctx, "zwrt_zte_mdm", strPtr("device_info"))
+	commonConfig, configErr := c.uciGet(ctx, "zwrt_common_info", strPtr("common_config"))
+	routerStatus, statusErr := c.sendCommand(ctx, &GetRouterStatusCommand{})
+	if simErr != nil && wanErr != nil && deviceErr != nil && configErr != nil && statusErr != nil {
+		return nil, fmt.Errorf("all status requests failed: %w", errors.Join(simErr, wanErr, deviceErr, configErr, statusErr))
+	}
 
 	deviceValues := extractUCIValues(deviceInfo)
 	commonValues := extractUCIValues(commonConfig)
@@ -471,65 +526,43 @@ func (c *G5tsClient) SetAPNMode(ctx context.Context, manual bool) error {
 	return nil
 }
 
-// GetAPNProfiles returns the list of manual APN profiles.
+// GetAPNProfiles returns manual APN profiles with passwords decrypted
+// when the router's AES key exchange succeeded.
 func (c *G5tsClient) GetAPNProfiles(ctx context.Context) ([]router.ApnProfile, error) {
-	result, err := c.sendCommand(ctx, &GetManuApnListCommand{})
+	entries, err := c.ManualAPNs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get APN profiles: %w", err)
 	}
-
-	var raw struct {
-		Profiles []json.RawMessage `json:"apnListArray"`
-	}
-	if err := json.Unmarshal(result, &raw); err != nil {
-		return nil, fmt.Errorf("failed to parse APN list: %w", err)
-	}
-
-	profiles := make([]router.ApnProfile, 0, len(raw.Profiles))
-	for _, p := range raw.Profiles {
-		var entry struct {
-			ProfileID   interface{} `json:"profileId"`
-			ProfileName string      `json:"profilename"`
-			Apn         string      `json:"wanapn"`
-			PdpType     string      `json:"pdpType"`
-			AuthMode    string      `json:"pppAuthMode"`
-			Username    string      `json:"username"`
-		}
-		if err := json.Unmarshal(p, &entry); err != nil {
-			continue
-		}
-
-		profileID := resolveString(entry.ProfileID)
-
+	profiles := make([]router.ApnProfile, 0, len(entries))
+	for _, entry := range entries {
 		authMode := router.ApnAuthModeNone
-		switch entry.AuthMode {
-		case "1", "PAP":
-			authMode = router.ApnAuthModePap
-		case "2", "CHAP":
-			authMode = router.ApnAuthModeChap
-		case "3", "PAP_CHAP":
-			authMode = router.ApnAuthModePapChap
+		if entry.AuthMode != nil {
+			switch *entry.AuthMode {
+			case 1:
+				authMode = router.ApnAuthModePap
+			case 2:
+				authMode = router.ApnAuthModeChap
+			}
 		}
-
 		pdpType := router.PdpTypeIPv4v6
-		switch entry.PdpType {
-		case "IPv4", "IP":
-			pdpType = router.PdpTypeIPv4
-		case "IPv6":
-			pdpType = router.PdpTypeIPv6
+		if entry.PDPType != nil {
+			switch *entry.PDPType {
+			case 1:
+				pdpType = router.PdpTypeIPv4
+			case 2:
+				pdpType = router.PdpTypeIPv6
+			}
 		}
-
 		profiles = append(profiles, router.ApnProfile{
-			ProfileID:   &profileID,
-			ProfileName: entry.ProfileName,
-			Apn:         entry.Apn,
+			ProfileID:   entry.ProfileID,
+			ProfileName: apnStringOrEmpty(entry.ProfileName),
+			Apn:         apnStringOrEmpty(entry.APN),
 			PdpType:     pdpType,
 			AuthMode:    authMode,
-			Username:    entry.Username,
-			Password:    "", // password is encrypted, don't expose
+			Username:    apnStringOrEmpty(entry.Username),
+			Password:    apnStringOrEmpty(entry.Password),
 		})
 	}
-
 	return profiles, nil
 }
 
@@ -539,39 +572,30 @@ func (c *G5tsClient) SetAPNProfile(ctx context.Context, profile *router.ApnProfi
 		return fmt.Errorf("profile ID is required")
 	}
 
-	authMode := "0"
+	authMode := int32(0)
 	switch profile.AuthMode {
 	case router.ApnAuthModePap:
-		authMode = "1"
-	case router.ApnAuthModeChap:
-		authMode = "2"
-	case router.ApnAuthModePapChap:
-		authMode = "3"
+		authMode = 1
+	case router.ApnAuthModeChap, router.ApnAuthModePapChap:
+		authMode = 2
 	}
 
-	pdpType := "IPv4v6"
+	pdpType := int32(3)
 	switch profile.PdpType {
 	case router.PdpTypeIPv4:
-		pdpType = "IPv4"
+		pdpType = 1
 	case router.PdpTypeIPv6:
-		pdpType = "IPv6"
+		pdpType = 2
 	}
 
-	cmd := &ModifyManuApnCommand{
-		ProfileID:   *profile.ProfileID,
+	return c.ModifyManualAPN(ctx, *profile.ProfileID, &ManualAPN{
 		ProfileName: profile.ProfileName,
-		PdpType:     pdpType,
-		Apn:         profile.Apn,
+		PDPType:     pdpType,
+		APN:         profile.Apn,
 		AuthMode:    authMode,
 		Username:    profile.Username,
 		Password:    profile.Password,
-	}
-
-	_, err := c.sendCommand(ctx, cmd)
-	if err != nil {
-		return fmt.Errorf("failed to set APN profile: %w", err)
-	}
-	return nil
+	})
 }
 
 // EnableAPNProfile sets a manual APN profile as the active/default one.
@@ -587,85 +611,42 @@ func (c *G5tsClient) EnableAPNProfile(ctx context.Context, profileID string) err
 
 // GetDHCPSettings returns current DHCP settings.
 func (c *G5tsClient) GetDHCPSettings(ctx context.Context) (*router.DhcpSettings, error) {
-	lan, err := c.uciGet(ctx, "network", strPtr("lan"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to get LAN settings: %w", err)
-	}
-	dhcp, err := c.uciGet(ctx, "dhcp", strPtr("lan"))
+	lan, err := c.LANSettings(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get DHCP settings: %w", err)
 	}
-	routerDhcp, err := c.uciGet(ctx, "zwrt_router", strPtr("dhcp"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to get router DHCP settings: %w", err)
-	}
-
-	lanVals := extractUCIValues(lan)
-	dhcpVals := extractUCIValues(dhcp)
-	routerVals := extractUCIValues(routerDhcp)
-
-	ipAddress := getStringFromRaw(lanVals, "ipaddr", "192.168.0.1")
-	subnetMask := getStringFromRaw(lanVals, "netmask", "255.255.255.0")
-
-	ignore := getStringFromRaw(dhcpVals, "ignore", "0")
-	dhcpEnabled := ignore != "1"
-
-	leaseTimeStr := getStringFromRaw(routerVals, "leasetime", "24h")
-	leaseTimeStr = strings.TrimSuffix(leaseTimeStr, "h")
-	var leaseTime uint32 = 24
-	if n, err := fmt.Sscanf(leaseTimeStr, "%d", &leaseTime); err == nil && n == 1 {
-	}
-
 	return &router.DhcpSettings{
-		IPAddress:   ipAddress,
-		SubnetMask:  subnetMask,
-		DhcpEnabled: dhcpEnabled,
-		LeaseTime:   leaseTime,
+		IPAddress:   lan.IPAddress,
+		SubnetMask:  lan.SubnetMask,
+		DhcpEnabled: lan.DHCPEnabled,
+		LeaseTime:   lan.LeaseHours * 3600,
 	}, nil
 }
 
 // SetDHCPSettings sets DHCP settings.
 func (c *G5tsClient) SetDHCPSettings(ctx context.Context, settings *router.DhcpSettings) error {
-	_, err := c.sendCommand(ctx, &SetLanParaCommand{
-		IPAddr:    settings.IPAddress,
-		Netmask:   settings.SubnetMask,
-		Ignore:    boolToZeroOne(!settings.DhcpEnabled),
-		Leasetime: fmt.Sprintf("%dh", settings.LeaseTime),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to set DHCP settings: %w", err)
+	hours := settings.LeaseTime / 3600
+	if hours == 0 {
+		hours = 1
 	}
-	return nil
+	return c.LANSetSettings(ctx, &LANSettings{
+		IPAddress: settings.IPAddress, SubnetMask: settings.SubnetMask,
+		DHCPEnabled: settings.DhcpEnabled, LeaseHours: hours,
+	})
 }
 
 // GetMTUSettings returns current MTU/MSS settings.
 func (c *G5tsClient) GetMTUSettings(ctx context.Context) (*router.MtuSettings, error) {
-	resp, err := c.uciGet(ctx, "zwrt_router", strPtr("network"))
+	settings, err := c.LANWANMTU(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get MTU settings: %w", err)
 	}
-
-	vals := extractUCIValues(resp)
-	mtuStr := getStringFromRaw(vals, "mtu", "1500")
-	mssStr := getStringFromRaw(vals, "mss", "1460")
-
-	var mtu, mss uint32 = 1500, 1460
-	fmt.Sscanf(mtuStr, "%d", &mtu)
-	fmt.Sscanf(mssStr, "%d", &mss)
-
-	return &router.MtuSettings{Mtu: mtu, Mss: mss}, nil
+	return &router.MtuSettings{Mtu: settings.MTU, Mss: settings.MSS}, nil
 }
 
 // SetMTUSettings sets MTU/MSS settings.
 func (c *G5tsClient) SetMTUSettings(ctx context.Context, settings *router.MtuSettings) error {
-	_, err := c.sendCommand(ctx, &SetWanMtuCommand{
-		Mtu: fmt.Sprintf("%d", settings.Mtu),
-		Mss: fmt.Sprintf("%d", settings.Mss),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to set MTU/MSS: %w", err)
-	}
-	return nil
+	return c.LANSetWANMTU(ctx, WANMTU{MTU: settings.Mtu, MSS: settings.Mss})
 }
 
 // GetSMSSettings returns SMS settings.
@@ -701,8 +682,35 @@ func (c *G5tsClient) GetSIMInfo(ctx context.Context) (json.RawMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get SIM info: %w", err)
 	}
-	return result, nil
+	m, err := decodeMap(result)
+	if err != nil {
+		return result, nil
+	}
+	for _, key := range []string{"sim_imsi", "msisdn"} {
+		if v, ok := m[key].(string); ok && v != "" {
+			m[key] = c.decryptLossy(v)
+		}
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return result, nil
+	}
+	return out, nil
 }
+
+// UbusCall invokes a known ubus command for code extending this library.
+// New integrations should prefer the typed feature APIs.
+func (c *G5tsClient) UbusCall(ctx context.Context, module, method string, args any, out any) error {
+	return c.call(ctx, module, method, args, out)
+}
+
+// UCIConfig returns a complete UCI configuration or an optional section.
+func (c *G5tsClient) UCIConfig(ctx context.Context, config string, section *string) (json.RawMessage, error) {
+	return c.uciGet(ctx, config, section)
+}
+
+// HasEncryption reports whether sensitive fields can be encrypted/decrypted.
+func (c *G5tsClient) HasEncryption() bool { return c.aesKeySet }
 
 // GetDeviceInfo returns device information.
 func (c *G5tsClient) GetDeviceInfo(ctx context.Context) (json.RawMessage, error) {

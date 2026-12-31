@@ -47,4 +47,5 @@ func init() {
 	rootCmd.AddCommand(connectedDevicesCmd)
 	rootCmd.AddCommand(thermalCmd)
 	rootCmd.AddCommand(serveCmd)
+	rootCmd.AddCommand(NewGroupCommands()...)
 }
